@@ -1035,6 +1035,14 @@ export namespace Config {
             .boolean()
             .optional()
             .describe("Enable OpenTelemetry spans for AI SDK calls (using the 'experimental_telemetry' flag)"),
+          openai_web_search: z
+            .boolean()
+            .optional()
+            .describe("Enable OpenAI native web_search tool when using the openai provider"),
+          openai_web_search_preview: z
+            .boolean()
+            .optional()
+            .describe("Enable OpenAI native web_search_preview tool when using the openai provider"),
           primary_tools: z
             .array(z.string())
             .optional()

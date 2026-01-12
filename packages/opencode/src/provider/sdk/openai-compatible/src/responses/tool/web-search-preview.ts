@@ -40,7 +40,7 @@ export const webSearchPreviewArgsSchema = z.object({
     .optional(),
 })
 
-export const webSearchPreview = createProviderDefinedToolFactory<
+export const webSearchPreviewToolFactory = createProviderDefinedToolFactory<
   {
     // Web search doesn't take input parameters - it's controlled by the prompt
   },
@@ -102,3 +102,9 @@ export const webSearchPreview = createProviderDefinedToolFactory<
       .nullish(),
   }),
 })
+
+export const webSearchPreview = (
+  args: Parameters<typeof webSearchPreviewToolFactory>[0] = {},
+) => {
+  return webSearchPreviewToolFactory(args)
+}

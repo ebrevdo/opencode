@@ -635,10 +635,12 @@ export class OpenAIResponsesLanguageModel implements LanguageModelV2 {
         }
 
         case "web_search_call": {
+          const toolName = webSearchToolName ?? "web_search"
+
           content.push({
             type: "tool-call",
             toolCallId: part.id,
-            toolName: webSearchToolName ?? "web_search",
+            toolName,
             input: JSON.stringify({ action: part.action }),
             providerExecuted: true,
           })
@@ -646,8 +648,8 @@ export class OpenAIResponsesLanguageModel implements LanguageModelV2 {
           content.push({
             type: "tool-result",
             toolCallId: part.id,
-            toolName: webSearchToolName ?? "web_search",
-            result: { status: part.status },
+            toolName,
+            result: { status: part.status, action: part.action ?? null },
             providerExecuted: true,
           })
 
@@ -978,10 +980,12 @@ export class OpenAIResponsesLanguageModel implements LanguageModelV2 {
                   id: value.item.id,
                 })
 
+                const toolName = webSearchToolName ?? "web_search"
+
                 controller.enqueue({
                   type: "tool-call",
                   toolCallId: value.item.id,
-                  toolName: "web_search",
+                  toolName,
                   input: JSON.stringify({ action: value.item.action }),
                   providerExecuted: true,
                 })
@@ -989,8 +993,8 @@ export class OpenAIResponsesLanguageModel implements LanguageModelV2 {
                 controller.enqueue({
                   type: "tool-result",
                   toolCallId: value.item.id,
-                  toolName: "web_search",
-                  result: { status: value.item.status },
+                  toolName,
+                  result: { status: value.item.status, action: value.item.action ?? null },
                   providerExecuted: true,
                 })
               } else if (value.item.type === "computer_call") {

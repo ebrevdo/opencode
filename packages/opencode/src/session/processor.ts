@@ -51,6 +51,51 @@ export namespace SessionProcessor {
             let currentText: MessageV2.TextPart | undefined
             let reasoningMap: Record<string, MessageV2.ReasoningPart> = {}
             const stream = await LLM.stream(streamInput)
+            const normalizeToolOutput = (value: unknown, toolName: string) => {
+              if (value && typeof value === "object" && "output" in value && "title" in value && "metadata" in value) {
+                return value as {
+                  title: string
+                  metadata: Record<string, any>
+                  output: string
+                  attachments?: MessageV2.FilePart[]
+                }
+              }
+
+              if (value && typeof value === "object" && "type" in value && "value" in value) {
+                const data = value as { type: string; value: unknown }
+                const text = (() => {
+                  if (data.type === "text" || data.type === "error-text") return String(data.value ?? "")
+                  if (data.type === "json" || data.type === "error-json") return JSON.stringify(data.value)
+                  if (data.type === "content" && Array.isArray(data.value)) {
+                    return data.value
+                      .filter((part) => part.type === "text")
+                      .map((part) => part.text)
+                      .join("\n")
+                  }
+                  return ""
+                })()
+
+                return {
+                  title: `${toolName} result`,
+                  metadata: {},
+                  output: text,
+                }
+              }
+
+              if (value && typeof value === "object") {
+                return {
+                  title: `${toolName} result`,
+                  metadata: {},
+                  output: JSON.stringify(value, null, 2),
+                }
+              }
+
+              return {
+                title: `${toolName} result`,
+                metadata: {},
+                output: "",
+              }
+            }
 
             for await (const value of stream.fullStream) {
               input.abort.throwIfAborted()
@@ -172,19 +217,24 @@ export namespace SessionProcessor {
                 case "tool-result": {
                   const match = toolcalls[value.toolCallId]
                   if (match && match.state.status === "running") {
+                    const output = normalizeToolOutput(
+                      (value as { output?: unknown; result?: unknown }).output ??
+                        (value as { result?: unknown }).result,
+                      value.toolName,
+                    )
                     await Session.updatePart({
                       ...match,
                       state: {
                         status: "completed",
                         input: value.input,
-                        output: value.output.output,
-                        metadata: value.output.metadata,
-                        title: value.output.title,
+                        output: output.output,
+                        metadata: output.metadata,
+                        title: output.title,
                         time: {
                           start: match.state.time.start,
                           end: Date.now(),
                         },
-                        attachments: value.output.attachments,
+                        attachments: output.attachments,
                       },
                     })
 

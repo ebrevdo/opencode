@@ -33,6 +33,7 @@ import { spawn } from "child_process"
 import { Command } from "../command"
 import { $, fileURLToPath } from "bun"
 import { ConfigMarkdown } from "../config/markdown"
+import { Config } from "../config/config"
 import { SessionSummary } from "./summary"
 import { NamedError } from "@opencode-ai/util/error"
 import { fn } from "@/util/fn"
@@ -44,6 +45,8 @@ import { SessionStatus } from "./status"
 import { LLM } from "./llm"
 import { iife } from "@/util/iife"
 import { Shell } from "@/shell/shell"
+import { webSearch } from "@/provider/sdk/openai-compatible/src/responses/tool/web-search"
+import { webSearchPreview } from "@/provider/sdk/openai-compatible/src/responses/tool/web-search-preview"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -683,7 +686,24 @@ export namespace SessionPrompt {
       },
     })
 
+    const config = await Config.get()
+    const enableOpenAIWebSearch = config.experimental?.openai_web_search === true
+    const enableOpenAIWebSearchPreview = config.experimental?.openai_web_search_preview === true
+    if (input.model.providerID === "openai") {
+      if (enableOpenAIWebSearch) {
+        const openaiWebSearch = webSearch()
+        tools[openaiWebSearch.name] = openaiWebSearch
+      }
+      if (enableOpenAIWebSearchPreview) {
+        const openaiWebSearchPreview = webSearchPreview()
+        tools[openaiWebSearchPreview.name] = openaiWebSearchPreview
+      }
+    }
+
     for (const item of await ToolRegistry.tools(input.model.providerID, input.agent)) {
+      if (input.model.providerID === "openai" && enableOpenAIWebSearch && item.id === "websearch") {
+        continue
+      }
       const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
       tools[item.id] = tool({
         id: item.id as any,
@@ -696,7 +716,7 @@ export namespace SessionPrompt {
             {
               tool: item.id,
               sessionID: ctx.sessionID,
-              callID: ctx.callID,
+              callID: options.toolCallId,
             },
             {
               args,
@@ -708,7 +728,7 @@ export namespace SessionPrompt {
             {
               tool: item.id,
               sessionID: ctx.sessionID,
-              callID: ctx.callID,
+              callID: options.toolCallId,
             },
             result,
           )

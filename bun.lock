@@ -9,6 +9,7 @@
         "@opencode-ai/plugin": "workspace:*",
         "@opencode-ai/script": "workspace:*",
         "@opencode-ai/sdk": "workspace:*",
+        "opencode": "workspace:packages/opencode",
         "typescript": "catalog:",
       },
       "devDependencies": {

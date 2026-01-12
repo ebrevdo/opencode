@@ -9,6 +9,16 @@ const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 const ISSUER = "https://auth.openai.com"
 const CODEX_API_ENDPOINT = "https://chatgpt.com/backend-api/codex/responses"
 const OAUTH_PORT = 1455
+const TOKEN_ENDPOINT = `${ISSUER}/oauth/token`
+const DEVICE_AUTH_BASE = `${ISSUER}/api/accounts/deviceauth`
+const DEVICE_CODE_ENDPOINTS = [
+  `${DEVICE_AUTH_BASE}/usercode`,
+  "https://chatgpt.com/backend-api/deviceauth/usercode",
+] as const
+const DEVICE_TOKEN_ENDPOINTS = [
+  `${DEVICE_AUTH_BASE}/token`,
+  "https://chatgpt.com/backend-api/deviceauth/token",
+] as const
 
 interface PkceCodes {
   verifier: string
@@ -105,8 +115,14 @@ interface TokenResponse {
   expires_in?: number
 }
 
+interface DeviceCodeResponse {
+  device_auth_id: string
+  user_code: string
+  interval?: string | number
+}
+
 async function exchangeCodeForTokens(code: string, redirectUri: string, pkce: PkceCodes): Promise<TokenResponse> {
-  const response = await fetch(`${ISSUER}/oauth/token`, {
+  const response = await fetch(TOKEN_ENDPOINT, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -124,7 +140,7 @@ async function exchangeCodeForTokens(code: string, redirectUri: string, pkce: Pk
 }
 
 async function refreshAccessToken(refreshToken: string): Promise<TokenResponse> {
-  const response = await fetch(`${ISSUER}/oauth/token`, {
+  const response = await fetch(TOKEN_ENDPOINT, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -137,6 +153,96 @@ async function refreshAccessToken(refreshToken: string): Promise<TokenResponse> 
     throw new Error(`Token refresh failed: ${response.status}`)
   }
   return response.json()
+}
+
+async function startDeviceAuthorization(): Promise<{
+  device: DeviceCodeResponse
+  tokenEndpoint: string
+  verificationUrl: string
+  intervalSeconds: number
+}> {
+  const errors: string[] = []
+  for (let i = 0; i < DEVICE_CODE_ENDPOINTS.length; i += 1) {
+    const endpoint = DEVICE_CODE_ENDPOINTS[i]
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_id: CLIENT_ID,
+      }),
+    })
+    if (response.ok) {
+      const device = (await response.json()) as DeviceCodeResponse
+      const tokenEndpoint = DEVICE_TOKEN_ENDPOINTS[i] ?? DEVICE_TOKEN_ENDPOINTS[0]
+      const intervalSeconds =
+        typeof device.interval === "string"
+          ? Number.parseInt(device.interval, 10)
+          : typeof device.interval === "number"
+            ? device.interval
+            : 5
+      return {
+        device,
+        tokenEndpoint,
+        verificationUrl: `${ISSUER}/codex/device`,
+        intervalSeconds: Number.isFinite(intervalSeconds) ? intervalSeconds : 5,
+      }
+    }
+    const body = await response.text().catch(() => "")
+    errors.push(`${endpoint} -> ${response.status}${body ? ` - ${body}` : ""}`)
+  }
+
+  throw new Error(`Device authorization failed: ${errors.join(" | ")}`)
+}
+
+async function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function pollDeviceTokens(
+  deviceAuthId: string,
+  userCode: string,
+  intervalMs: number,
+  expiresAt: number,
+  tokenEndpoint: string,
+): Promise<{ authorizationCode: string; pkce: PkceCodes }> {
+  let waitMs = intervalMs
+  while (Date.now() < expiresAt) {
+    const response = await fetch(tokenEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        device_auth_id: deviceAuthId,
+        user_code: userCode,
+      }),
+    })
+
+    if (response.ok) {
+      const body = (await response.json()) as {
+        authorization_code: string
+        code_challenge: string
+        code_verifier: string
+      }
+      return {
+        authorizationCode: body.authorization_code,
+        pkce: {
+          challenge: body.code_challenge,
+          verifier: body.code_verifier,
+        },
+      }
+    }
+
+    if (response.status === 403 || response.status === 404) {
+      await sleep(waitMs)
+      continue
+    }
+
+    const text = await response.text().catch(() => "")
+    throw new Error(
+      `Device token exchange failed: ${response.status}${text ? ` - ${text}` : ""}`,
+    )
+  }
+
+  throw new Error("Device authorization timed out")
 }
 
 const HTML_SUCCESS = `<!doctype html>
@@ -502,6 +608,43 @@ export async function CodexAuthPlugin(input: PluginInput): Promise<Hooks> {
               callback: async () => {
                 const tokens = await callbackPromise
                 stopOAuthServer()
+                const accountId = extractAccountId(tokens)
+                return {
+                  type: "success" as const,
+                  refresh: tokens.refresh_token,
+                  access: tokens.access_token,
+                  expires: Date.now() + (tokens.expires_in ?? 3600) * 1000,
+                  accountId,
+                }
+              },
+            }
+          },
+        },
+        {
+          label: "ChatGPT Pro/Plus (Device Auth)",
+          type: "oauth",
+          authorize: async () => {
+            const { device, tokenEndpoint, verificationUrl, intervalSeconds } = await startDeviceAuthorization()
+            const intervalMs = intervalSeconds * 1000
+            const expiresAt = Date.now() + 15 * 60 * 1000
+
+            return {
+              url: verificationUrl,
+              instructions: `Enter code: ${device.user_code}`,
+              method: "auto" as const,
+              callback: async () => {
+                const { authorizationCode, pkce } = await pollDeviceTokens(
+                  device.device_auth_id,
+                  device.user_code,
+                  intervalMs,
+                  expiresAt,
+                  tokenEndpoint,
+                )
+                const tokens = await exchangeCodeForTokens(
+                  authorizationCode,
+                  `${ISSUER}/deviceauth/callback`,
+                  pkce,
+                )
                 const accountId = extractAccountId(tokens)
                 return {
                   type: "success" as const,
